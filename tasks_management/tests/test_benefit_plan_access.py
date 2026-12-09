@@ -1,6 +1,6 @@
 import importlib
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import PropertyMock, patch
 from uuid import uuid4
 
 import graphene
@@ -176,6 +176,18 @@ class TaskBenefitPlanAccessTest(TestCase):
             self.visible_sources(self.admin),
             {"task-upg", "task-rmep", "task-shared", "task-unknown"},
         )
+
+    def test_stale_entity_string_preserves_plan_authorization(self):
+        self.task_upg.entity_id = "missing-entity"
+        with patch.object(Task, "entity", new_callable=PropertyMock) as entity:
+            entity.side_effect = AttributeError("stale content type")
+            with self.permissions(self.upg):
+                self.assertEqual(
+                    TaskGQLType.resolve_entity_string(self.task_upg, self.info(self.upg)),
+                    "missing-entity",
+                )
+            with self.permissions(self.rmep), self.assertRaises(PermissionDenied):
+                TaskGQLType.resolve_entity_string(self.task_upg, self.info(self.rmep))
 
     def test_graphql_history_and_relay_nodes_are_plan_scoped(self):
         request = RequestFactory().get("/graphql")
