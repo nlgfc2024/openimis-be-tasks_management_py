@@ -38,6 +38,9 @@ class TasksManagementConfig(AppConfig):
 
         cfg = ModuleConfiguration.get_or_default(self.name, DEFAULT_CONFIG)
         self.__load_config(cfg)
+        # Register once, after app/model loading; no optional app imports here.
+        from tasks_management.record_signals import connect_record_signals
+        connect_record_signals()
 
     @classmethod
     def __load_config(cls, cfg):

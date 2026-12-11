@@ -45,6 +45,9 @@ class Query(graphene.ObjectType):
         taskGroupId=graphene.String(),
         entityIds=graphene.List(graphene.UUID),
         entityString__Icontains=graphene.String(),
+        related_record_kind=graphene.String(),
+        related_record_id=graphene.UUID(),
+        sources=graphene.List(graphene.String),
     )
     task_history = OrderedDjangoFilterConnectionField(
         TaskHistoryGQLType,
@@ -71,11 +74,22 @@ class Query(graphene.ObjectType):
             filters.append(Q(task_group__id=taskGroupId))
 
         entityIds = kwargs.get("entityIds")
-        if entityIds:
+        if entityIds is not None:
             filters.append(Q(entity_id__in=entityIds))
+
+        if kwargs.get('sources') is not None:
+            filters.append(Q(source__in=kwargs['sources']))
 
         # not checking perms because get_queryset filters tasks assigned to user
         query = TaskGQLType.get_queryset(Task.objects.filter(*filters), info)
+
+        record_kind, record_id = kwargs.get('related_record_kind'), kwargs.get('related_record_id')
+        if record_kind or record_id:
+            from django.core.exceptions import ValidationError
+            from tasks_management.related_records import filter_tasks_for_record
+            if not record_kind or not record_id:
+                raise ValidationError('Both relatedRecordKind and relatedRecordId are required.')
+            query = filter_tasks_for_record(query, info.context.user, record_kind, record_id)
 
         entity_string = kwargs.get("entityString__Icontains")
         if entity_string:

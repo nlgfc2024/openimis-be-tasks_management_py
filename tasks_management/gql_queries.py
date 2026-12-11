@@ -19,6 +19,20 @@ from tasks_management.benefit_plan_access import (
 DICT_STRING = "{}"
 
 
+class TaskRelatedRecordGQLType(graphene.ObjectType):
+    kind = graphene.String(required=True)
+    id = graphene.ID(required=True)
+    label = graphene.String(required=True)
+    navigation_id = graphene.ID()
+    benefit_plan_id = graphene.ID()
+    benefit_plan_navigation_id = graphene.ID()
+
+
+class TaskRelatedRecordsPageGQLType(graphene.ObjectType):
+    records = graphene.List(graphene.NonNull(TaskRelatedRecordGQLType), required=True)
+    has_next_page = graphene.Boolean(required=True)
+
+
 def is_task_triage(user):
     return user.has_perms(TasksManagementConfig.gql_task_group_create_perms
                           + TasksManagementConfig.gql_task_group_search_perms
@@ -30,6 +44,14 @@ class TaskGQLType(DjangoObjectType):
     uuid = graphene.String(source='uuid')
     business_data = graphene.JSONString()
     entity_string = graphene.String()
+    related_records = graphene.Field(
+        TaskRelatedRecordsPageGQLType, offset=graphene.Int(default_value=0),
+        limit=graphene.Int(default_value=20),
+    )
+
+    def resolve_related_records(self, info, offset=0, limit=20):
+        from tasks_management.related_records import related_records_page
+        return related_records_page(self, info.context.user, offset or 0, limit or 20)
 
     class Meta:
         model = Task

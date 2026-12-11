@@ -52,3 +52,24 @@ class Task(HistoryModel):
 class TaskMutation(UUIDModel, ObjectMutation):
     task = models.ForeignKey(Task, models.DO_NOTHING, related_name='mutations')
     mutation = models.ForeignKey(MutationLog, models.DO_NOTHING, related_name='task')
+
+
+class TaskRecordLink(models.Model):
+    """Identifiers only: labels and access are resolved for the current reader."""
+
+    task = models.ForeignKey(Task, models.CASCADE, related_name='record_links')
+    kind = models.CharField(max_length=40)
+    record_id = models.CharField(max_length=255)
+    benefit_plan_id = models.CharField(max_length=255, blank=True, default='')
+    relationship = models.CharField(max_length=20, default='affected')
+
+    class Meta:
+        ordering = ('id',)
+        constraints = [models.UniqueConstraint(
+            fields=('task', 'kind', 'record_id', 'benefit_plan_id'),
+            name='task_record_link_unique',
+        )]
+        indexes = [models.Index(
+            fields=('kind', 'record_id', 'benefit_plan_id'),
+            name='task_record_reverse_idx',
+        )]

@@ -508,7 +508,12 @@ def on_task_complete_service_handler(service_type):
                 if operation in operations:
                     user = User.objects.get(id=result['data']['user']['id'])
                     data = task['data']['incoming_data']
-                    service_operation_handler(operation, user, data)
+                    operation_result = service_operation_handler(operation, user, data)
+                    if operation == 'create' and operation_result and operation_result.get('success'):
+                        record_id = (operation_result.get('data') or {}).get('id')
+                        if record_id:
+                            from tasks_management.related_records import index_created_record
+                            index_created_record(task['id'], service_type.OBJECT_TYPE, record_id)
         except Exception as e:
             logger.error("Error while executing on_task_complete", exc_info=e)
             return [str(e)]
