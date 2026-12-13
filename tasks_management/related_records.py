@@ -5,6 +5,7 @@ never stores display names. Payload identifiers must be raw UUIDs, not labels or
 database-specific ContentType integers.
 """
 import json
+import logging
 from dataclasses import dataclass
 from importlib import import_module
 from itertools import islice
@@ -19,6 +20,8 @@ from graphene_django.registry import get_global_registry
 from graphql_relay import to_global_id
 
 from tasks_management.models import Task, TaskRecordLink
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -113,8 +116,10 @@ def extract_records(task):
         memberships = _model('individual', 'GroupIndividual')
         owner = _object('social_protection', 'BenefitPlan', plan_id)
         if memberships and people and owner and owner.type == 'GROUP':
-            for group_id in memberships.objects.filter(
-                individual_id__in=people, is_deleted=False, recipient_type='PRIMARY',
+            from individual.primary_recipients import authoritative_primary_worker_memberships
+
+            for group_id in authoritative_primary_worker_memberships().filter(
+                individual_id__in=people,
             ).order_by('pk').values_list('group_id', flat=True):
                 add('HOUSEHOLD', group_id, plan_id)
 
@@ -330,7 +335,12 @@ def related_records_page(task, user, offset=0, limit=20):
     rows = task.record_links.all().iterator(chunk_size=200)
     # Old tasks work before the optional backfill, without writes on a GET.
     if not task.record_links.exists():
-        rows = iter(extract_records(task))
+        try:
+            with transaction.atomic():
+                rows = iter(extract_records(task))
+        except Exception:
+            logger.exception('Unable to resolve legacy record links for task %s.', task.pk)
+            rows = iter(())
     result, seen, skipped = [], set(), 0
     while True:
         chunk = list(islice(rows, 200))

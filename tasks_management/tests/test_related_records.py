@@ -20,6 +20,7 @@ from tasks_management.related_records import (
     related_records_page,
 )
 from tasks_management.schema import Query
+from tasks_management.services import TaskService
 
 
 @override_settings(ROW_SECURITY=False, MODE='dev')
@@ -202,14 +203,20 @@ class TaskRelatedRecordsTest(TestCase):
         self.assertTrue(filter_tasks_for_record(Task.objects.all(), self.user, 'BENEFICIARY', self.enrolment.pk).filter(pk=task.pk).exists())
 
     def test_group_enrolment_batch_freezes_household_before_worker_transfer(self):
+        self.person.json_ext = {'validation_status': 'VERIFIED'}
+        self.person.save(username=self.user.username)
         self.plan.type = 'GROUP'
         self.plan.save(username=self.user.username)
-        household = Group(code='UAT042-G1')
+        household = Group(code='UAT042-G1', json_ext={'validation_status': 'VERIFIED'})
         household.save(username=self.user.username)
         other = Group(code='UAT042-G2')
         other.save(username=self.user.username)
-        membership = GroupIndividual(group=household, individual=self.person, role='HEAD', recipient_type='PRIMARY')
+        membership = GroupIndividual(group=household, individual=self.person, role='HEAD',
+                                     recipient_type='SECONDARY', json_ext={'primary_worker': True})
         membership.save(username=self.user.username)
+        # The editable recipient flag points elsewhere; it is not the worker selector.
+        GroupIndividual(group=other, individual=self.person, role='HEAD',
+                        recipient_type='PRIMARY').save(username=self.user.username)
         enrolment = GroupBeneficiary(group=household, benefit_plan=self.plan, status='ACTIVE')
         enrolment.save(username=self.user.username)
         upload = IndividualDataSourceUpload(source_name='Group stage', source_type='beneficiary group import')
@@ -302,13 +309,20 @@ class TaskRelatedRecordsTest(TestCase):
         self.assertTrue(filter_tasks_for_record(Task.objects.all(), self.user, 'BENEFICIARY', self.enrolment.pk).filter(pk=task.pk).exists())
 
     def test_group_programme_payroll_links_household_enrolment(self):
+        self.person.json_ext = {'validation_status': 'VERIFIED'}
+        self.person.save(username=self.user.username)
         from contribution_plan.models import PaymentPlan
         from payroll.models import Payroll, BenefitConsumption, PayrollBenefitConsumption
         self.plan.type = 'GROUP'
         self.plan.save(username=self.user.username)
-        household = Group(code='UAT042-PG')
+        household = Group(code='UAT042-PG', json_ext={'validation_status': 'VERIFIED'})
         household.save(username=self.user.username)
-        GroupIndividual(group=household, individual=self.person, role='HEAD', recipient_type='PRIMARY').save(username=self.user.username)
+        GroupIndividual(group=household, individual=self.person, role='HEAD', recipient_type='SECONDARY',
+                        json_ext={'primary_worker': True}).save(username=self.user.username)
+        wrong_household = Group(code='UAT042-WRONG', json_ext={'validation_status': 'VERIFIED'})
+        wrong_household.save(username=self.user.username)
+        GroupIndividual(group=wrong_household, individual=self.person, role='HEAD',
+                        recipient_type='PRIMARY').save(username=self.user.username)
         enrolment = GroupBeneficiary(group=household, benefit_plan=self.plan, status='ACTIVE')
         enrolment.save(username=self.user.username)
         payment_plan = PaymentPlan(code='UAT042-GPP', name='Group payment', calculation=uuid4(), periodicity=1,
@@ -323,7 +337,62 @@ class TaskRelatedRecordsTest(TestCase):
         task = self.task('payroll', payroll)
         records = related_records_page(task, self.user)['records']
         self.assertTrue(any(r['kind'] == 'GROUP_BENEFICIARY' and r['id'] == str(enrolment.pk) for r in records))
+        self.assertFalse(any(r['kind'] == 'HOUSEHOLD' and r['id'] == str(wrong_household.pk) for r in records))
         self.assertTrue(filter_tasks_for_record(Task.objects.all(), self.user, 'GROUP_BENEFICIARY', enrolment.pk).filter(pk=task.pk).exists())
+
+    def test_unverified_primary_worker_is_not_used_for_a_household_snapshot(self):
+        self.plan.type = 'GROUP'
+        self.plan.save(username=self.user.username)
+        household = Group(code='UAT042-NV', json_ext={'validation_status': 'PENDING'})
+        household.save(username=self.user.username)
+        GroupIndividual(group=household, individual=self.person, role='HEAD', recipient_type='PRIMARY',
+                        json_ext={'primary_worker': True}).save(username=self.user.username)
+        upload = IndividualDataSourceUpload(source_name='Unverified household', source_type='beneficiary group import')
+        upload.save(username=self.user.username)
+        IndividualDataSource(upload=upload, individual=self.person).save(username=self.user.username)
+        approval = BenefitPlanDataUploadRecords(data_upload=upload, benefit_plan=self.plan, workflow='group import')
+        approval.save(username=self.user.username)
+        task = self.task('import_valid_items', approval)
+        self.assertFalse(task.record_links.filter(kind='HOUSEHOLD').exists())
+
+    def test_snapshot_extractor_failure_preserves_the_submitted_approval_and_can_be_backfilled(self):
+        with patch('tasks_management.related_records.extract_records', side_effect=AttributeError('optional payload changed')):
+            with self.assertLogs('tasks_management.record_signals', level='ERROR') as logs:
+                result = TaskService(self.user).create({
+                    'source': 'BeneficiaryService', 'entity': self.enrolment,
+                })
+        self.assertTrue(result['success'])
+        task = Task.objects.get(pk=result['data']['id'])
+        self.assertFalse(task.record_links.exists())
+        self.assertIn(str(task.pk), '\n'.join(logs.output))
+        call_command('backfill_task_record_links', task_id=str(task.pk))
+        self.assertTrue(task.record_links.exists())
+
+    def test_snapshot_database_error_rolls_back_only_its_savepoint(self):
+        def invalid_index_write(task):
+            TaskRecordLink.objects.create(task=task, kind='INDIVIDUAL', record_id=str(self.person.pk))
+            # Exercise a real PostgreSQL error, not just a mocked exception.
+            TaskRecordLink.objects.create(task=task, kind=None, record_id=str(self.person.pk))
+
+        with patch('tasks_management.related_records.extract_records', side_effect=invalid_index_write):
+            with self.assertLogs('tasks_management.record_signals', level='ERROR'):
+                result = TaskService(self.user).create({
+                    'source': 'BeneficiaryService', 'entity': self.enrolment,
+                })
+        self.assertTrue(result['success'])
+        task = Task.objects.get(pk=result['data']['id'])
+        self.assertFalse(task.record_links.exists())
+        # The enclosing transaction still accepts writes after the failure.
+        follow_up = self.task(entity=self.enrolment)
+        self.assertTrue(follow_up.record_links.exists())
+
+    def test_failed_legacy_extraction_does_not_break_the_task_list(self):
+        task = self.task(entity=self.enrolment)
+        task.record_links.all().delete()
+        with patch('tasks_management.related_records.extract_records', side_effect=AttributeError('optional payload changed')):
+            with self.assertLogs('tasks_management.related_records', level='ERROR'):
+                page = related_records_page(task, self.user)
+        self.assertEqual(page, {'records': [], 'has_next_page': False})
 
     def test_multiple_source_filter_is_applied(self):
         self.task('IndividualService')

@@ -20,8 +20,15 @@ identifiers are retained even when final people or households have not been
 created yet. Their persisted results can subsequently resolve to the proper
 programme enrolment. Existing invalid upload rows are excluded. Payroll and
 household membership snapshots do not follow later additions or worker transfers.
+Household lookup uses the shared authoritative verified-primary-worker selector,
+not the editable membership recipient flag.
 Successful generic create approvals append their resulting record without
 replacing the original approval entity.
+
+Snapshot failures are logged inside a separate savepoint so they do not roll
+back the submitted task or approval. The backfill can retry tasks without links.
+Legacy extraction failures similarly return an empty related-record page while
+leaving the approval and its preview available.
 
 The optional-module adapters load models lazily and apply both the owning
 module's read permissions and its row/programme scope. A visible shared task
