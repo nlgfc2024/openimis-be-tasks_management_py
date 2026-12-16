@@ -17,7 +17,6 @@ from django.db import transaction
 from django.db.models import CharField, Q
 from django.db.models.functions import Cast
 from graphene_django.registry import get_global_registry
-from graphql_relay import to_global_id
 
 from tasks_management.models import Task, TaskRecordLink
 
@@ -322,8 +321,11 @@ def _label(kind, obj):
 
 
 def _navigation_id(model, record_id):
+    # The record's own UUID: the pages these links open read a plain UUID from the
+    # route and filter on it, so a relay global ID fails with "Enter a valid UUID".
+    # A record without a registered GraphQL type has no page to open.
     gql_type = get_global_registry().get_type_for_model(model) if model else None
-    return to_global_id(gql_type._meta.name, str(record_id)) if gql_type and record_id else None
+    return str(record_id) if gql_type and record_id else None
 
 
 def related_records_page(task, user, offset=0, limit=20):

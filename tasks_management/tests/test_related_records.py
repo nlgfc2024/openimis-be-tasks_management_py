@@ -241,14 +241,14 @@ class TaskRelatedRecordsTest(TestCase):
         self.assertIsNone(task.entity_id)
         self.assertTrue(task.record_links.filter(kind='HOUSEHOLD', record_id=str(household.pk), relationship='result').exists())
 
-    def test_navigation_ids_match_the_registered_graphql_types(self):
+    def test_navigation_ids_are_the_plain_record_uuids(self):
         # The assembly imports owning modules' GraphQL types when building its schema.
+        # The linked pages read a plain UUID from the route, not a relay global ID.
         from social_protection import gql_queries  # noqa: F401
-        from graphql_relay import from_global_id
         task = self.task(entity=self.enrolment)
         record = next(r for r in related_records_page(task, self.user)['records'] if r['kind'] == 'BENEFICIARY')
-        self.assertEqual(from_global_id(record['navigation_id']), ('BeneficiaryGQLType', str(self.enrolment.pk)))
-        self.assertEqual(from_global_id(record['benefit_plan_navigation_id']), ('BenefitPlanGQLType', str(self.plan.pk)))
+        self.assertEqual(record['navigation_id'], str(self.enrolment.pk))
+        self.assertEqual(record['benefit_plan_navigation_id'], str(self.plan.pk))
 
     def test_empty_entity_selection_never_expands_to_all_tasks(self):
         self.task(entity=self.enrolment)
